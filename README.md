@@ -1,0 +1,154 @@
+# osand
+
+Minimal Colima/Docker sandbox for [OpenCode](https://opencode.ai). Runs the agent in a container that only sees your project directory (plus any extra mounts you add), while Cursor on the host edits the same files via bind mounts.
+
+## Prerequisites
+
+macOS with Homebrew. Projects must live under `$HOME` (Colima only shares home by default).
+
+```bash
+brew install colima docker docker-credential-helper
+colima start --vm-type vz --mount-type virtiofs
+```
+
+Optional Docker CLI plugin path (Apple Silicon):
+
+```bash
+mkdir -p ~/.docker
+# merge into ~/.docker/config.json:
+# { "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"], "credsStore": "osxkeychain" }
+```
+
+## Install
+
+From this repo:
+
+```bash
+chmod +x bin/osand
+ln -sf "$(pwd)/bin/osand" /usr/local/bin/osand
+# or: export PATH="$(pwd)/bin:$PATH"
+```
+
+`osand init` writes a small `.osand` marker in the project root so commands work from subdirectories. Add `.osand` to your project’s `.gitignore` if you do not want it committed.
+
+## Quick start
+
+```bash
+cd ~/Work/my-app
+osand init          # create ~/.osand/projects/<id>/, build images
+osand start         # interactive OpenCode TUI in the sandbox
+```
+
+Inside OpenCode, connect to **OpenCode Zen** with `/connect`. That login is stored under `~/.osand/projects/<id>/data/` and survives container restarts.
+
+In another terminal (or after exit):
+
+```bash
+osand stop
+osand status
+```
+
+Edits made by the agent appear immediately in Cursor, and vice versa — the project is bind-mounted at `/workspace`.
+
+## GitHub PRs (fine-grained PAT)
+
+Store a PAT in the macOS Keychain (never written to disk by osand):
+
+```bash
+osand secret set github
+```
+
+Suggested fine-grained PAT permissions for the target repos:
+
+- **Contents** — read/write  
+- **Pull requests** — read/write  
+- **Metadata** — read-only  
+
+`osand start` injects it as `GH_TOKEN` / `GITHUB_TOKEN` for `gh` inside the container.
+
+```bash
+osand secret clear github   # remove from Keychain
+```
+
+## Extra directories
+
+When one agent should see frontend + backend repos:
+
+```bash
+cd ~/Work/frontend
+osand init
+osand mount add ~/Work/backend
+osand mount list
+osand start
+```
+
+Primary project → `/workspace`. Extra dirs → `/workspaces/<basename>`.
+
+```bash
+osand mount rm ~/Work/backend
+```
+
+## Network modes
+
+Default is **allowlist**: outbound HTTP(S) goes through a tinyproxy sidecar that only allows OpenCode and GitHub hosts (see [`proxy/filter`](proxy/filter)).
+
+```bash
+osand network status
+osand network allowlist   # default
+osand network open        # unrestricted (if allowlist blocks something you need)
+```
+
+If the proxy fails to start, osand falls back to open network and prints a warning.
+
+## Lifecycle
+
+| Command | Effect |
+|---------|--------|
+| `osand stop` | Remove container (keeps `~/.osand` state) |
+| `osand reset` | Wipe OpenCode config + sessions; keep mounts/meta |
+| `osand destroy` | Delete all `~/.osand/projects/<id>/` state |
+| `osand build` | Rebuild Docker images |
+
+OpenCode settings and agent sessions live in:
+
+```text
+~/.osand/projects/<id>/config/   → ~/.config/opencode
+~/.osand/projects/<id>/data/     → ~/.local/share/opencode
+```
+
+Stopping or killing the session does **not** clear them. `reset` / `destroy` do.
+
+## Layout
+
+```text
+~/.osand/
+  config
+  projects/<id>/
+    meta.env
+    config/
+    data/
+
+repo/
+  bin/osand
+  lib/*.sh
+  Dockerfile
+  proxy/          # allowlist proxy image
+  README.md
+```
+
+## Security notes
+
+- Only explicitly mounted paths are visible inside the container.
+- GitHub PAT stays in Keychain until start, then only as a process env var in the container.
+- OpenCode Zen credentials persist in the project `data/` volume (OpenCode’s own storage).
+- Allowlist reduces accidental egress; it is not a microVM boundary. Do not treat this as Docker Desktop AI sandbox / Firecracker isolation.
+
+## Troubleshooting
+
+**`docker` not found / daemon unreachable** — install Colima + Docker CLI, then `colima start`.
+
+**Empty mount / missing files** — project path must be under `$HOME`.
+
+**Files owned by root** — rebuild so the image UID matches yours: `osand build`.
+
+**Allowlist blocking a host** — temporarily `osand network open`, or add a domain regex to `proxy/filter` and `osand build`.

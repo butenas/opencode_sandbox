@@ -1,0 +1,11 @@
+# Allowed egress hosts for osand allowlist mode (substring / regex match).
+opencode\.ai
+models\.dev
+github\.com
+githubusercontent\.com
+ghcr\.io
+api\.github\.com
+codeload\.github\.com
+objects\.githubusercontent\.com
+raw\.githubusercontent\.com
+cli\.github\.com

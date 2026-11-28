@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# osand — Colima sandbox launcher for OpenCode
+set -euo pipefail
+
+OSAND_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# shellcheck source=/dev/null
+source "$OSAND_ROOT/lib/common.sh"
+# shellcheck source=/dev/null
+source "$OSAND_ROOT/lib/colima.sh"
+# shellcheck source=/dev/null
+source "$OSAND_ROOT/lib/project.sh"
+# shellcheck source=/dev/null
+source "$OSAND_ROOT/lib/keychain.sh"
+# shellcheck source=/dev/null
+source "$OSAND_ROOT/lib/docker.sh"
+# shellcheck source=/dev/null
+source "$OSAND_ROOT/lib/network.sh"
+
+usage() {
+  cat <<'EOF'
+osand — run OpenCode inside a Colima/Docker sandbox (per project)
+
+Usage:
+  osand init                 Initialize sandbox for the current directory
+  osand start                Start OpenCode in the sandbox
+  osand stop                 Stop the sandbox container
+  osand status               Show sandbox status
+  osand reset                Wipe OpenCode config/sessions (keep mounts)
+  osand destroy              Remove all sandbox state for this project
+  osand mount add <path>     Allow an extra host directory
+  osand mount list           List mounted directories
+  osand mount rm <path>      Remove an extra mount
+  osand secret set github    Store fine-grained GitHub PAT in Keychain
+  osand secret clear github  Remove GitHub PAT from Keychain
+  osand network open         Allow all outbound network
+  osand network allowlist    Restrict egress via proxy (default)
+  osand network status       Show network mode
+  osand build                Rebuild sandbox images
+  osand help                 Show this help
+
+State lives in ~/.osand/projects/<id>/. Project files are bind-mounted so
+Cursor on the host sees the same edits as the agent.
+EOF
+}
+
+cmd_status() {
+  load_project_from_cwd
+  local state="stopped"
+  if container_running "$CONTAINER_NAME"; then
+    state="running"
+  elif container_exists "$CONTAINER_NAME"; then
+    state="exists (not running)"
+  fi
+
+  printf 'project id:    %s\n' "$PROJECT_ID"
+  printf 'project root:  %s\n' "$PROJECT_ROOT"
+  printf 'state dir:     %s\n' "$PROJECT_DIR"
+  printf 'container:     %s (%s)\n' "$CONTAINER_NAME" "$state"
+  printf 'network mode:  %s\n' "${NETWORK_MODE:-allowlist}"
+  printf 'image:         %s\n' "$OSAND_IMAGE"
+  if keychain_has_github; then
+    printf 'github pat:    present (Keychain)\n'
+  else
+    printf 'github pat:    missing\n'
+  fi
+  list_extra_mounts
+}
+
+cmd_reset() {
+  load_project_from_cwd
+  stop_container "$CONTAINER_NAME"
+  stop_proxy "$CONTAINER_NAME" || true
+  rm -rf "${PROJECT_DIR}/config" "${PROJECT_DIR}/data"
+  mkdir -p "${PROJECT_DIR}/config" "${PROJECT_DIR}/data"
+  info "reset OpenCode config and sessions for $PROJECT_ID"
+}
+
+cmd_destroy() {
+  load_project_from_cwd
+  stop_container "$CONTAINER_NAME"
+  stop_proxy "$CONTAINER_NAME" || true
+  rm -f "${PROJECT_ROOT}/.osand"
+  rm -rf "$PROJECT_DIR"
+  info "destroyed sandbox $PROJECT_ID"
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+
+  case "$cmd" in
+    init)
+      ensure_osand_home
+      init_project "${1:-$PWD}"
+      ;;
+    start)
+      ensure_osand_home
+      start_sandbox
+      ;;
+    stop)
+      ensure_osand_home
+      load_project_from_cwd
+      stop_container "$CONTAINER_NAME"
+      stop_proxy "$CONTAINER_NAME" || true
+      ;;
+    status)
+      ensure_osand_home
+      cmd_status
+      ;;
+    reset)
+      ensure_osand_home
+      cmd_reset
+      ;;
+    destroy)
+      ensure_osand_home
+      cmd_destroy
+      ;;
+    mount)
+      ensure_osand_home
+      load_project_from_cwd
+      local sub="${1:-}"
+      shift || true
+      case "$sub" in
+        add)
+          [[ $# -ge 1 ]] || die "usage: osand mount add <path>"
+          add_extra_mount "$1"
+          ;;
+        list)
+          list_extra_mounts
+          ;;
+        rm|remove)
+          [[ $# -ge 1 ]] || die "usage: osand mount rm <path>"
+          rm_extra_mount "$1"
+          ;;
+        *)
+          die "usage: osand mount add|list|rm"
+          ;;
+      esac
+      ;;
+    secret)
+      ensure_osand_home
+      local sub="${1:-}"
+      shift || true
+      case "$sub" in
+        set)
+          [[ "${1:-}" == "github" ]] || die "usage: osand secret set github"
+          keychain_set_github "${2:-}"
+          ;;
+        clear)
+          [[ "${1:-}" == "github" ]] || die "usage: osand secret clear github"
+          keychain_clear_github
+          ;;
+        *)
+          die "usage: osand secret set|clear github"
+          ;;
+      esac
+      ;;
+    network)
+      ensure_osand_home
+      load_project_from_cwd
+      local sub="${1:-status}"
+      case "$sub" in
+        open|allowlist)
+          set_network_mode "$sub"
+          ;;
+        status)
+          show_network_mode
+          ;;
+        *)
+          die "usage: osand network open|allowlist|status"
+          ;;
+      esac
+      ;;
+    build)
+      ensure_osand_home
+      ensure_docker
+      build_images
+      ;;
+    help|-h|--help)
+      usage
+      ;;
+    *)
+      usage >&2
+      die "unknown command: $cmd"
+      ;;
+  esac
+}
+
+main "$@"
