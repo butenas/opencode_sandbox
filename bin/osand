@@ -100,20 +100,24 @@ main() {
       ;;
     stop)
       ensure_osand_home
+      ensure_docker
       load_project_from_cwd
       stop_container "$CONTAINER_NAME"
       stop_proxy "$CONTAINER_NAME" || true
       ;;
     status)
       ensure_osand_home
+      ensure_docker
       cmd_status
       ;;
     reset)
       ensure_osand_home
+      ensure_docker
       cmd_reset
       ;;
     destroy)
       ensure_osand_home
+      ensure_docker
       cmd_destroy
       ;;
     mount)

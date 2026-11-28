@@ -8,8 +8,9 @@ macOS with Homebrew. Projects must live under `$HOME` (Colima only shares home b
 
 ```bash
 brew install colima docker docker-credential-helper
-colima start --vm-type vz --mount-type virtiofs
 ```
+
+You do not need to start Colima yourself. `osand init`, `start`, `stop`, `status`, `reset`, `destroy`, and `build` start it when it is stopped. The first launch creates a VM with Apple Virtualization and virtiofs; later runs reuse that VM.
 
 Optional Docker CLI plugin path (Apple Silicon):
 
@@ -145,7 +146,7 @@ repo/
 
 ## Troubleshooting
 
-**`docker` not found / daemon unreachable** — install Colima + Docker CLI, then `colima start`.
+**`docker` not found** — install Colima + Docker CLI. Commands that need the daemon start Colima if it is stopped.
 
 **Empty mount / missing files** — project path must be under `$HOME`.
 
