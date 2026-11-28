@@ -7,18 +7,12 @@ Minimal Colima/Docker sandbox for [OpenCode](https://opencode.ai). Runs the agen
 macOS with Homebrew. Projects must live under `$HOME` (Colima only shares home by default).
 
 ```bash
-brew install colima docker docker-credential-helper
+brew install colima docker docker-buildx docker-credential-helper
 ```
 
 You do not need to start Colima yourself. `osand init`, `start`, `stop`, `status`, `reset`, `destroy`, and `build` start it when it is stopped. The first launch creates a VM with Apple Virtualization and virtiofs; later runs reuse that VM.
 
-Optional Docker CLI plugin path (Apple Silicon):
-
-```bash
-mkdir -p ~/.docker
-# merge into ~/.docker/config.json:
-# { "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"], "credsStore": "osxkeychain" }
-```
+Homebrew installs `docker-buildx` outside the plugin directories the Docker CLI searches, so `docker buildx` can still be an unknown command after `brew install`. Image builds link that plugin into `~/.docker/cli-plugins` when it is not already visible, and they use BuildKit.
 
 ## Install
 
@@ -147,6 +141,8 @@ repo/
 ## Troubleshooting
 
 **`docker` not found** — install Colima + Docker CLI. Commands that need the daemon start Colima if it is stopped.
+
+**Legacy builder / `DOCKER_BUILDKIT=0`** — install `docker-buildx`. `osand build` links the Homebrew plugin and builds with BuildKit.
 
 **Empty mount / missing files** — project path must be under `$HOME`.
 

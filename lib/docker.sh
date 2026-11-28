@@ -1,13 +1,53 @@
 #!/usr/bin/env bash
 # Image build and container lifecycle.
 
-docker_build() {
-  # Prefer buildx when it works; otherwise legacy builder without BuildKit
-  # (DOCKER_BUILDKIT=1 fails on Colima if the buildx plugin is missing).
+buildx_plugin_path() {
+  # Homebrew installs docker-buildx outside the directories the Docker CLI
+  # searches, so `docker buildx` stays "unknown" until the plugin is linked.
+  local prefix candidate
+  local candidates=()
+  if command -v brew >/dev/null 2>&1; then
+    prefix="$(brew --prefix docker-buildx 2>/dev/null || true)"
+    if [[ -n "$prefix" ]]; then
+      candidates+=("$prefix/bin/docker-buildx")
+    fi
+  fi
+  candidates+=(
+    /opt/homebrew/opt/docker-buildx/bin/docker-buildx
+    /usr/local/opt/docker-buildx/bin/docker-buildx
+    /opt/homebrew/lib/docker/cli-plugins/docker-buildx
+    /usr/local/lib/docker/cli-plugins/docker-buildx
+  )
+  for candidate in "${candidates[@]}"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ensure_buildx() {
   if docker buildx version >/dev/null 2>&1; then
-    DOCKER_BUILDKIT=1 docker buildx build --load "$@"
+    return 0
+  fi
+
+  local plugin dest
+  plugin="$(buildx_plugin_path)" || return 1
+  dest="${HOME}/.docker/cli-plugins/docker-buildx"
+  mkdir -p "${HOME}/.docker/cli-plugins"
+  if [[ -L "$dest" || ! -e "$dest" ]]; then
+    ln -sfn "$plugin" "$dest"
+  fi
+  docker buildx version >/dev/null 2>&1
+}
+
+docker_build() {
+  # Never set DOCKER_BUILDKIT=0. That selects the deprecated legacy builder.
+  if ensure_buildx; then
+    docker buildx build --load "$@"
   else
-    DOCKER_BUILDKIT=0 docker build "$@"
+    docker build "$@"
   fi
 }
 
