@@ -31,7 +31,7 @@ ensure_docker() {
   ensure_colima
   local attempt
   # The Docker socket can lag a moment behind "colima is running".
-  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  for ((attempt = 1; attempt <= 15; attempt++)); do
     if docker info >/dev/null 2>&1; then
       return 0
     fi

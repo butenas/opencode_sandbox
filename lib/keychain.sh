@@ -45,7 +45,8 @@ keychain_get_github() {
 }
 
 keychain_has_github() {
-  local t
-  t="$(keychain_get_github)"
-  [[ -n "$t" ]]
+  require_cmd security
+  security find-generic-password \
+    -s "$OSAND_KC_SERVICE_GITHUB" \
+    -a "$OSAND_KC_ACCOUNT_GITHUB" >/dev/null 2>&1
 }

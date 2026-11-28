@@ -33,8 +33,7 @@ load_project_from_cwd() {
   under_home "$root" || die "project must live under \$HOME (Colima mount limit): $root"
 
   if [[ -f "$root/.osand" ]]; then
-    # shellcheck disable=SC1090
-    source "$root/.osand"
+    load_kv_file "$root/.osand" PROJECT_ID || die "invalid $root/.osand"
     id="${PROJECT_ID:-}"
     [[ -n "$id" ]] || die "invalid $root/.osand (missing PROJECT_ID)"
   else
@@ -46,8 +45,9 @@ load_project_from_cwd() {
     die "no sandbox for this directory; run: osand init"
   fi
 
-  # shellcheck disable=SC1090
-  source "$meta"
+  load_kv_file "$meta" \
+    PROJECT_ROOT CONTAINER_NAME EXTRA_MOUNTS NETWORK_MODE CREATED_AT \
+    || die "invalid $meta"
 
   if [[ -n "${PROJECT_ROOT:-}" && "$PROJECT_ROOT" != "$root" ]]; then
     # Prefer meta root (canonical) when marker found from a subdirectory.
@@ -75,12 +75,7 @@ write_meta() {
   created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [[ -f "$meta" ]]; then
     # Preserve CREATED_AT without clobbering in-memory mount/network updates.
-    created="$(
-      # shellcheck disable=SC1090
-      CREATED_AT=""
-      source "$meta" 2>/dev/null || true
-      printf '%s' "${CREATED_AT:-}"
-    )"
+    created="$(kv_get "$meta" CREATED_AT || true)"
     [[ -n "$created" ]] || created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   fi
 
@@ -105,8 +100,7 @@ init_project() {
   dir="$(project_dir "$id")"
 
   if [[ -f "$(meta_path "$id")" ]]; then
-    # shellcheck disable=SC1090
-    source "$(meta_path "$id")"
+    load_kv_file "$(meta_path "$id")" PROJECT_ROOT || die "invalid meta for $id"
     if [[ "${PROJECT_ROOT:-}" != "$root" ]]; then
       die "project-id collision for $root (existing: ${PROJECT_ROOT:-unknown})"
     fi
@@ -127,15 +121,11 @@ init_project() {
 
 parse_extra_mounts() {
   # Prints: host_path|container_path per line
-  local mounts="${EXTRA_MOUNTS:-}"
   local entry host base dest seen=""
-  [[ -z "$mounts" ]] && return 0
-
-  IFS=':' read -ra entries <<<"$mounts"
-  for entry in "${entries[@]}"; do
+  while IFS= read -r entry; do
     [[ -z "$entry" ]] && continue
     host="$(abs_path "$entry")"
-    under_home "$host" || die "extra mount must be under \$HOME: $host"
+    assert_mount_allowed "$host"
     base="$(basename "$host")"
     dest="/workspaces/$base"
     # Collision-safe rename
@@ -144,13 +134,13 @@ parse_extra_mounts() {
     fi
     seen+=" $dest"
     printf '%s|%s\n' "$host" "$dest"
-  done
+  done < <(split_colon "${EXTRA_MOUNTS:-}")
 }
 
 add_extra_mount() {
-  local path abs current
+  local abs current
   abs="$(abs_path "$1")"
-  under_home "$abs" || die "extra mount must be under \$HOME: $abs"
+  assert_mount_allowed "$abs"
   [[ -d "$abs" ]] || die "not a directory: $abs"
 
   current="${EXTRA_MOUNTS:-}"
@@ -161,7 +151,7 @@ add_extra_mount() {
   if [[ -z "$current" ]]; then
     EXTRA_MOUNTS="$abs"
   else
-    EXTRA_MOUNTS="$current:$abs"
+    EXTRA_MOUNTS="$(join_colon "$current" "$abs")"
   fi
   write_meta "$PROJECT_ID" "$PROJECT_ROOT"
   info "added mount: $abs"
@@ -172,20 +162,16 @@ rm_extra_mount() {
   if [[ "$abs" != /* ]]; then
     abs="$(abs_path "$abs")"
   fi
-  local current="${EXTRA_MOUNTS:-}" next="" entry
-  IFS=':' read -ra entries <<<"$current"
-  for entry in "${entries[@]}"; do
-    [[ -z "$entry" ]] && continue
-    if [[ "$entry" == "$abs" ]]; then
-      continue
-    fi
-    if [[ -z "$next" ]]; then
-      next="$entry"
-    else
-      next="$next:$entry"
-    fi
-  done
-  EXTRA_MOUNTS="$next"
+  local entry next_items=()
+  while IFS= read -r entry; do
+    [[ -z "$entry" || "$entry" == "$abs" ]] && continue
+    next_items+=("$entry")
+  done < <(split_colon "${EXTRA_MOUNTS:-}")
+  if [[ ${#next_items[@]} -eq 0 ]]; then
+    EXTRA_MOUNTS=""
+  else
+    EXTRA_MOUNTS="$(join_colon "${next_items[@]}")"
+  fi
   write_meta "$PROJECT_ID" "$PROJECT_ROOT"
   info "removed mount: $abs"
 }
@@ -199,4 +185,22 @@ list_extra_mounts() {
     dest="${line#*|}"
     printf 'extra:   %s -> %s\n' "$host" "$dest"
   done < <(parse_extra_mounts)
+}
+
+set_network_mode() {
+  local mode="$1"
+  case "$mode" in
+    open|allowlist) ;;
+    *) die "network mode must be 'open' or 'allowlist'" ;;
+  esac
+  NETWORK_MODE="$mode"
+  write_meta "$PROJECT_ID" "$PROJECT_ROOT"
+  info "network mode set to $mode (takes effect on next start)"
+}
+
+show_network_mode() {
+  printf 'network mode: %s\n' "${NETWORK_MODE:-allowlist}"
+  if [[ "${NETWORK_MODE:-allowlist}" == "allowlist" ]]; then
+    printf 'allowlist: internal Docker network; egress only via proxy (proxy/filter)\n'
+  fi
 }
