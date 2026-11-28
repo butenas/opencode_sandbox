@@ -93,24 +93,44 @@ proxy_name_for() {
   printf '%s-proxy\n' "$1"
 }
 
+stop_sandbox_stack() {
+  local cname="$1"
+  stop_container "$cname"
+  stop_container "$(proxy_name_for "$cname")"
+}
+
+ensure_networks() {
+  docker network inspect "$OSAND_NETWORK_INTERNAL" >/dev/null 2>&1 \
+    || docker network create --internal "$OSAND_NETWORK_INTERNAL" >/dev/null \
+    || return 1
+  docker network inspect "$OSAND_NETWORK_EGRESS" >/dev/null 2>&1 \
+    || docker network create "$OSAND_NETWORK_EGRESS" >/dev/null \
+    || return 1
+}
+
 ensure_proxy() {
   local cname="$1"
   local pname
   pname="$(proxy_name_for "$cname")"
 
-  docker network inspect "$OSAND_NETWORK_NAME" >/dev/null 2>&1 \
-    || docker network create "$OSAND_NETWORK_NAME" >/dev/null || return 1
+  ensure_networks || return 1
 
   if container_running "$pname"; then
+    # Ensure dual-homed even if an older proxy was left running.
+    docker network connect "$OSAND_NETWORK_INTERNAL" "$pname" 2>/dev/null || true
+    docker network connect "$OSAND_NETWORK_EGRESS" "$pname" 2>/dev/null || true
     return 0
   fi
   stop_container "$pname"
 
+  # Egress network first (outbound NAT), then attach to internal for the agent.
   docker run -d \
     --name "$pname" \
-    --network "$OSAND_NETWORK_NAME" \
+    --network "$OSAND_NETWORK_EGRESS" \
     --restart unless-stopped \
     "$OSAND_PROXY_IMAGE" >/dev/null || return 1
+
+  docker network connect "$OSAND_NETWORK_INTERNAL" "$pname" || return 1
 
   # Brief wait for tinyproxy to listen
   sleep 1
@@ -122,12 +142,10 @@ stop_proxy() {
   stop_container "$(proxy_name_for "$cname")"
 }
 
-docker_run_args() {
-  # Prints docker run args (one per line) for the project container.
-  local uid gid home_in_ctr
-  uid="$(id -u)"
-  gid="$(id -g)"
-  home_in_ctr="/home/osand"
+# Populate global OSAND_DOCKER_ARGS for the project container.
+build_docker_run_args() {
+  OSAND_DOCKER_ARGS=()
+  local home_in_ctr="/home/osand"
 
   local term="${TERM:-xterm-256color}"
   # TUIs often exit immediately under dumb/unknown terminals.
@@ -135,41 +153,42 @@ docker_run_args() {
     dumb|unknown|"") term=xterm-256color ;;
   esac
 
-  printf '%s\n' --name "$CONTAINER_NAME"
-  printf '%s\n' -it
-  printf '%s\n' --rm
-  printf '%s\n' -w /workspace
-  printf '%s\n' -e "HOME=${home_in_ctr}"
-  printf '%s\n' -e "TERM=${term}"
-  printf '%s\n' -e "COLORTERM=${COLORTERM:-truecolor}"
-  printf '%s\n' -v "${PROJECT_ROOT}:/workspace"
-  printf '%s\n' -v "${PROJECT_DIR}/config:${home_in_ctr}/.config/opencode"
-  printf '%s\n' -v "${PROJECT_DIR}/data:${home_in_ctr}/.local/share/opencode"
+  OSAND_DOCKER_ARGS+=(--name "$CONTAINER_NAME")
+  OSAND_DOCKER_ARGS+=(-it)
+  OSAND_DOCKER_ARGS+=(--rm)
+  OSAND_DOCKER_ARGS+=(-w /workspace)
+  OSAND_DOCKER_ARGS+=(-e "HOME=${home_in_ctr}")
+  OSAND_DOCKER_ARGS+=(-e "TERM=${term}")
+  OSAND_DOCKER_ARGS+=(-e "COLORTERM=${COLORTERM:-truecolor}")
+  OSAND_DOCKER_ARGS+=(-v "${PROJECT_ROOT}:/workspace")
+  OSAND_DOCKER_ARGS+=(-v "${PROJECT_DIR}/config:${home_in_ctr}/.config/opencode")
+  OSAND_DOCKER_ARGS+=(-v "${PROJECT_DIR}/data:${home_in_ctr}/.local/share/opencode")
 
   local line host dest
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
     host="${line%%|*}"
     dest="${line#*|}"
-    printf '%s\n' -v "${host}:${dest}"
+    OSAND_DOCKER_ARGS+=(-v "${host}:${dest}")
   done < <(parse_extra_mounts)
 
   if [[ -n "${GH_TOKEN:-}" ]]; then
-    printf '%s\n' -e "GH_TOKEN=${GH_TOKEN}"
-    printf '%s\n' -e "GITHUB_TOKEN=${GH_TOKEN}"
+    OSAND_DOCKER_ARGS+=(-e "GH_TOKEN=${GH_TOKEN}")
+    OSAND_DOCKER_ARGS+=(-e "GITHUB_TOKEN=${GH_TOKEN}")
   fi
 
   if [[ "${NETWORK_MODE:-allowlist}" == "allowlist" ]]; then
     local pname
     pname="$(proxy_name_for "$CONTAINER_NAME")"
-    printf '%s\n' --network "$OSAND_NETWORK_NAME"
-    printf '%s\n' -e "HTTP_PROXY=http://${pname}:8888"
-    printf '%s\n' -e "HTTPS_PROXY=http://${pname}:8888"
-    printf '%s\n' -e "http_proxy=http://${pname}:8888"
-    printf '%s\n' -e "https_proxy=http://${pname}:8888"
+    # Internal network has no default route — only the proxy can reach the internet.
+    OSAND_DOCKER_ARGS+=(--network "$OSAND_NETWORK_INTERNAL")
+    OSAND_DOCKER_ARGS+=(-e "HTTP_PROXY=http://${pname}:8888")
+    OSAND_DOCKER_ARGS+=(-e "HTTPS_PROXY=http://${pname}:8888")
+    OSAND_DOCKER_ARGS+=(-e "http_proxy=http://${pname}:8888")
+    OSAND_DOCKER_ARGS+=(-e "https_proxy=http://${pname}:8888")
     # Keep loopback off the proxy so the TUI can reach its local server.
-    printf '%s\n' -e "NO_PROXY=localhost,127.0.0.1,::1"
-    printf '%s\n' -e "no_proxy=localhost,127.0.0.1,::1"
+    OSAND_DOCKER_ARGS+=(-e "NO_PROXY=localhost,127.0.0.1,::1")
+    OSAND_DOCKER_ARGS+=(-e "no_proxy=localhost,127.0.0.1,::1")
   fi
 }
 
@@ -189,24 +208,13 @@ start_sandbox() {
 
   local mode="${NETWORK_MODE:-allowlist}"
   if [[ "$mode" == "allowlist" ]]; then
-    if ensure_proxy "$CONTAINER_NAME"; then
-      :
-    else
-      info "proxy failed; falling back to open network"
-      NETWORK_MODE=open
-      mode=open
-      stop_proxy "$CONTAINER_NAME" || true
-    fi
+    ensure_proxy "$CONTAINER_NAME" \
+      || die "proxy failed; refusing to start in allowlist mode (fix proxy, or: osand network open)"
   else
     stop_proxy "$CONTAINER_NAME" || true
   fi
 
-  local args=()
-  local line
-  while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
-    args+=("$line")
-  done < <(docker_run_args)
+  build_docker_run_args
 
   info "starting OpenCode in $CONTAINER_NAME (network=$mode)"
   if [[ -z "${GH_TOKEN:-}" ]]; then
@@ -214,5 +222,5 @@ start_sandbox() {
   fi
   # --standalone keeps the server in-process. The default background service
   # model is a poor fit for ephemeral docker run -it --rm containers.
-  exec docker run "${args[@]}" "$OSAND_IMAGE" --standalone
+  exec docker run "${OSAND_DOCKER_ARGS[@]}" "$OSAND_IMAGE" --standalone
 }

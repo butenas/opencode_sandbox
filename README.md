@@ -85,7 +85,7 @@ osand mount rm ~/Work/backend
 
 ## Network modes
 
-Default is **allowlist**: outbound HTTP(S) goes through a tinyproxy sidecar that only allows OpenCode and GitHub hosts (see [`proxy/filter`](proxy/filter)).
+Default is **allowlist**: the agent container joins an **internal** Docker network (no outbound NAT). A tinyproxy sidecar is dual-homed onto that network and an egress network; only hosts in [`proxy/filter`](proxy/filter) are allowed. Direct sockets that ignore `HTTP(S)_PROXY` cannot reach the internet because there is no route.
 
 ```bash
 osand network status
@@ -93,7 +93,7 @@ osand network allowlist   # default
 osand network open        # unrestricted (if allowlist blocks something you need)
 ```
 
-If the proxy fails to start, osand falls back to open network and prints a warning.
+If the proxy fails to start, `osand start` **refuses** to run in allowlist mode (fail closed). Use `osand network open` only when you intentionally want unrestricted egress.
 
 ## Lifecycle
 
@@ -125,18 +125,19 @@ Stopping or killing the session does **not** clear them. `reset` / `destroy` do.
 
 repo/
   bin/osand
-  lib/*.sh
+  lib/*.sh        # common, colima, project, keychain, docker
   Dockerfile
-  proxy/          # allowlist proxy image
+  proxy/          # allowlist proxy image (internal-network sidecar)
   README.md
 ```
 
 ## Security notes
 
-- Only explicitly mounted paths are visible inside the container.
-- GitHub PAT stays in Keychain until start, then only as a process env var in the container.
+- Only explicitly mounted paths are visible inside the container. Extra mounts under `$HOME` are allowed except sensitive paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, Keychains, etc.) and the entire home directory.
+- GitHub PAT stays in Keychain until start, then only as a process env var in the container. Prefer `osand secret set github` with a prompt (avoid putting the token on the command line).
 - OpenCode Zen credentials persist in the project `data/` volume (OpenCode’s own storage).
-- Allowlist reduces accidental egress; it is not a microVM boundary. Do not treat this as Docker Desktop AI sandbox / Firecracker isolation.
+- Allowlist mode blocks non-proxy egress via an internal Docker network, then filters HTTP(S) through tinyproxy. It is still not a microVM / Firecracker boundary.
+- Project meta and config are parsed as `KEY=value` (not `source`d) so tampering cannot run arbitrary host shell.
 
 ## Troubleshooting
 
@@ -148,4 +149,8 @@ repo/
 
 **Files owned by root** — rebuild so the image UID matches yours: `osand build`.
 
-**Allowlist blocking a host** — temporarily `osand network open`, or add a domain regex to `proxy/filter` and `osand build`.
+**Allowlist blocking a host** — add an anchored domain regex to `proxy/filter`, then `osand build`. Use `osand network open` only if you need unrestricted egress.
+
+**Proxy failed; refusing to start** — check `docker ps -a` for the `*-proxy` container and `osand build` to rebuild the proxy image. Or temporarily `osand network open`.
+
+**Refusing to mount sensitive path** — choose a project subdirectory instead of `~/.ssh`, `~/.aws`, or your home directory.

@@ -1,11 +1,8 @@
-# Allowed egress hosts for osand allowlist mode (substring / regex match).
-opencode\.ai
-models\.dev
-github\.com
-githubusercontent\.com
-ghcr\.io
-api\.github\.com
-codeload\.github\.com
-objects\.githubusercontent\.com
-raw\.githubusercontent\.com
-cli\.github\.com
+# Allowed egress hosts for osand allowlist mode.
+# FilterURLs + FilterExtended: match full URLs and CONNECT host:port.
+# Anchored so evilgithub.com / query-string embeddings do not match.
+(^https?://)?([a-z0-9-]+\.)*opencode\.ai(:[0-9]+)?(/|$)
+(^https?://)?([a-z0-9-]+\.)*models\.dev(:[0-9]+)?(/|$)
+(^https?://)?([a-z0-9-]+\.)*github\.com(:[0-9]+)?(/|$)
+(^https?://)?([a-z0-9-]+\.)*githubusercontent\.com(:[0-9]+)?(/|$)
+(^https?://)?([a-z0-9-]+\.)*ghcr\.io(:[0-9]+)?(/|$)

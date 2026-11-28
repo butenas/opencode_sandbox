@@ -14,8 +14,6 @@ source "$OSAND_ROOT/lib/project.sh"
 source "$OSAND_ROOT/lib/keychain.sh"
 # shellcheck source=/dev/null
 source "$OSAND_ROOT/lib/docker.sh"
-# shellcheck source=/dev/null
-source "$OSAND_ROOT/lib/network.sh"
 
 usage() {
   cat <<'EOF'
@@ -44,8 +42,19 @@ Cursor on the host sees the same edits as the agent.
 EOF
 }
 
-cmd_status() {
+with_project() {
+  ensure_osand_home
   load_project_from_cwd
+}
+
+with_project_docker() {
+  ensure_osand_home
+  ensure_docker
+  load_project_from_cwd
+}
+
+cmd_status() {
+  with_project_docker
   local state="stopped"
   if container_running "$CONTAINER_NAME"; then
     state="running"
@@ -68,18 +77,16 @@ cmd_status() {
 }
 
 cmd_reset() {
-  load_project_from_cwd
-  stop_container "$CONTAINER_NAME"
-  stop_proxy "$CONTAINER_NAME" || true
+  with_project_docker
+  stop_sandbox_stack "$CONTAINER_NAME"
   rm -rf "${PROJECT_DIR}/config" "${PROJECT_DIR}/data"
   mkdir -p "${PROJECT_DIR}/config" "${PROJECT_DIR}/data"
   info "reset OpenCode config and sessions for $PROJECT_ID"
 }
 
 cmd_destroy() {
-  load_project_from_cwd
-  stop_container "$CONTAINER_NAME"
-  stop_proxy "$CONTAINER_NAME" || true
+  with_project_docker
+  stop_sandbox_stack "$CONTAINER_NAME"
   rm -f "${PROJECT_ROOT}/.osand"
   rm -rf "$PROJECT_DIR"
   info "destroyed sandbox $PROJECT_ID"
@@ -99,30 +106,20 @@ main() {
       start_sandbox
       ;;
     stop)
-      ensure_osand_home
-      ensure_docker
-      load_project_from_cwd
-      stop_container "$CONTAINER_NAME"
-      stop_proxy "$CONTAINER_NAME" || true
+      with_project_docker
+      stop_sandbox_stack "$CONTAINER_NAME"
       ;;
     status)
-      ensure_osand_home
-      ensure_docker
       cmd_status
       ;;
     reset)
-      ensure_osand_home
-      ensure_docker
       cmd_reset
       ;;
     destroy)
-      ensure_osand_home
-      ensure_docker
       cmd_destroy
       ;;
     mount)
-      ensure_osand_home
-      load_project_from_cwd
+      with_project
       local sub="${1:-}"
       shift || true
       case "$sub" in
@@ -149,7 +146,13 @@ main() {
       case "$sub" in
         set)
           [[ "${1:-}" == "github" ]] || die "usage: osand secret set github"
-          keychain_set_github "${2:-}"
+          # Prefer stdin / prompt — avoid putting the PAT on argv (visible in ps).
+          if [[ -n "${2:-}" ]]; then
+            info "warning: passing the PAT on the command line exposes it in the process list"
+            keychain_set_github "$2"
+          else
+            keychain_set_github
+          fi
           ;;
         clear)
           [[ "${1:-}" == "github" ]] || die "usage: osand secret clear github"
@@ -161,8 +164,7 @@ main() {
       esac
       ;;
     network)
-      ensure_osand_home
-      load_project_from_cwd
+      with_project
       local sub="${1:-status}"
       case "$sub" in
         open|allowlist)
